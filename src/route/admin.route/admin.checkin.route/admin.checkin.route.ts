@@ -17,6 +17,7 @@ import {
 import {
     createSchoolCheckInAttendanceForStudentHandler,
     fetchSchoolCheckInAttendanceHandler,
+    fetchDailyCheckInListHandler,
     markCheckInFalseForSelectedStudentsHandler,
     markCheckInTrueForSelectedStudentsHandler,
     markSchoolCheckInAttendanceForStudentHandler,
@@ -39,6 +40,8 @@ adminCheckinRoute
 adminCheckinRoute.route('/undo-school-attendance-record').post(protectRoute, restrict('ADMIN'), asyncErrorHandler(undoSchoolCheckInAttendanceForStudentHandler));
 
 //fetch SchoolCheckInAttendance For Students for entire term
+// Admin app: today's list, paged and searched on the server (?search=&status=&page=&pageSize=).
+adminCheckinRoute.route('/daily-list').get(protectRoute, restrict('ADMIN'), asyncErrorHandler(fetchDailyCheckInListHandler));
 adminCheckinRoute.route('/fetch-daily-new-school-attendance-record').get(protectRoute, restrict('ADMIN'), asyncErrorHandler(fetchSchoolCheckInAttendanceHandler));
 
 /*mark check in true for a single studentid*/

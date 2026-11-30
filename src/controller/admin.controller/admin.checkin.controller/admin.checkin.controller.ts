@@ -2,6 +2,8 @@ import { NextFunction, Request, Response } from 'express';
 import {
     createSchoolCheckInAttendanceForStudent,
     fetchSchoolCheckInAttendance,
+    fetchDailyCheckInList,
+    DailyListStatus,
     markCheckInFalseForSelectedStudents,
     markCheckInTrueForSelectedStudents,
     markSchoolCheckInAttendanceForStudent,
@@ -39,6 +41,18 @@ export const undoSchoolCheckInAttendanceForStudentHandler = async (req: Request,
 export const fetchSchoolCheckInAttendanceHandler = async (req: Request<{}, {}, {}, {}>, res: Response, next: NextFunction) => {
     const schoolCheckInAttendanceData = await fetchSchoolCheckInAttendance();
     res.status(200).json(schoolCheckInAttendanceData);
+};
+/* today's check-in list for the admin app: paged, searched on the server, slim rows */
+const DAILY_LIST_STATUSES: DailyListStatus[] = ['all', 'checkedIn', 'present', 'checkedOut', 'absent', 'unmarked'];
+export const fetchDailyCheckInListHandler = async (req: Request<{}, {}, {}, { search?: string; status?: string; page?: string; pageSize?: string }>, res: Response, next: NextFunction) => {
+    const { search, status, page, pageSize } = req.query;
+    const data = await fetchDailyCheckInList({
+        search: typeof search === 'string' ? search.slice(0, 100) : undefined,
+        status: DAILY_LIST_STATUSES.includes(status as DailyListStatus) ? (status as DailyListStatus) : 'all',
+        page: Number.isFinite(Number(page)) ? Number(page) : 0,
+        pageSize: Number.isFinite(Number(pageSize)) ? Number(pageSize) : 50
+    });
+    res.status(200).json(data);
 };
 /*mark check in true for a single studentid*/
 export const markSchoolCheckInAttendanceForStudentHandler = async (

@@ -558,6 +558,92 @@ export async function fetchSchoolCheckInAttendance() {
     return withLiveOverdue(records);
 }
 
+export type DailyListStatus = 'all' | 'checkedIn' | 'present' | 'checkedOut' | 'absent' | 'unmarked';
+
+/**
+ * Today's check-in list for the admin app, one page at a time, with server-side search. Each row carries only what
+ * the app shows (name, contact, ids, check-in/out state and times), not the class, flag and overdue data of
+ * fetchSchoolCheckInAttendance, so a page is a few KB instead of the whole ~5 MB list.
+ * `summary` counts the whole search result (all pages) for the report's Total/Present/Checked out/Absent/Unmarked.
+ */
+export async function fetchDailyCheckInList(opts: { search?: string; status?: DailyListStatus; page?: number; pageSize?: number }) {
+    const startDate = new Date();
+    startDate.setHours(0, 0, 0, 0);
+    const endDate = new Date();
+    endDate.setHours(23, 59, 59, 999);
+    const pageSize = Math.min(Math.max(opts.pageSize ?? 50, 1), 500);
+    const page = Math.max(opts.page ?? 0, 0);
+
+    // Every word must match the first name, last name, email or Akaal ID (e.g. "jas singh", "5681").
+    const words = (opts.search ?? '').trim().split(/\s+/).filter(Boolean);
+    const searchWhere = words.map((word) => ({
+        OR: [
+            { student: { personalDetails: { firstName: { contains: word, mode: 'insensitive' as const } } } },
+            { student: { personalDetails: { lastName: { contains: word, mode: 'insensitive' as const } } } },
+            { student: { personalDetails: { email: { contains: word, mode: 'insensitive' as const } } } },
+            ...(/^\d+$/.test(word) ? [{ student: { akaalId: Number(word) } }] : [])
+        ]
+    }));
+    const baseWhere = { date: { gte: startDate, lte: endDate }, AND: searchWhere };
+
+    const statusWhere: Record<DailyListStatus, object> = {
+        all: {},
+        checkedIn: { isMarked: true, checkedIn: true, NOT: { isCheckedOut: true } },
+        present: { isMarked: true, checkedIn: true },
+        checkedOut: { isMarked: true, checkedIn: true, isCheckedOut: true },
+        absent: { isMarked: true, checkedIn: false },
+        unmarked: { isMarked: false }
+    };
+    const where = { ...baseWhere, ...statusWhere[opts.status ?? 'all'] };
+
+    const [records, count, groups, dayTotal] = await Promise.all([
+        db.schoolCheckInAttendance.findMany({
+            where,
+            orderBy: { student: { personalDetails: { firstName: 'asc' } } },
+            skip: page * pageSize,
+            take: pageSize,
+            select: {
+                id: true,
+                studentId: true,
+                date: true,
+                checkInTime: true,
+                checkOutTime: true,
+                checkedIn: true,
+                isMarked: true,
+                isCheckedOut: true,
+                remarks: true,
+                student: {
+                    select: {
+                        id: true,
+                        akaalId: true,
+                        role: true,
+                        personalDetails: { select: { firstName: true, lastName: true, email: true, contact: true } },
+                        parentsDetails: { select: { parentContact: true } },
+                        emergencyContact: { select: { contactNumber: true } }
+                    }
+                }
+            }
+        }),
+        db.schoolCheckInAttendance.count({ where }),
+        db.schoolCheckInAttendance.groupBy({ by: ['isMarked', 'checkedIn', 'isCheckedOut'], where: baseWhere, _count: true }),
+        // All of today's records, ignoring search: tells "no matches" apart from "records not created yet".
+        db.schoolCheckInAttendance.count({ where: { date: { gte: startDate, lte: endDate } } })
+    ]);
+
+    const summary = { total: 0, present: 0, checkedOut: 0, absent: 0, unmarked: 0 };
+    for (const g of groups) {
+        summary.total += g._count;
+        if (!g.isMarked) summary.unmarked += g._count;
+        else if (!g.checkedIn) summary.absent += g._count;
+        else {
+            summary.present += g._count;
+            if (g.isCheckedOut) summary.checkedOut += g._count;
+        }
+    }
+
+    return { todaySchoolCheckInAttendance: records, count, page, pageSize, hasMore: (page + 1) * pageSize < count, summary, dayTotal };
+}
+
 /** Replaces the stale stored student.overDue / hasOverDue with the shared live calculation. */
 async function withLiveOverdue<T extends { studentId: number; student: object | null }>(records: T[]) {
     const overdueByStudent = await calculateOverdueAmounts([...new Set(records.map((record) => record.studentId))]);
