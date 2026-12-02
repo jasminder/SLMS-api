@@ -64,3 +64,37 @@ export const previewDirectDebitEmailSchema = z.object({
     params: emailKeyParams,
     body: z.object({ subject: z.string().max(300).optional(), body: z.string().max(10000).optional() }).optional()
 });
+
+// Ready to debit / runs / instalment plans (manual runs, 1 Dec 2026)
+const rowKey = z.string().regex(/^[fi]\d+$/, 'Unknown row');
+
+export const readyToDebitQuerySchema = z.object({
+    query: z.object({
+        dueBy: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        termId: z.string().regex(/^\d+$/).optional(),
+        search: z.string().max(100).optional()
+    })
+});
+
+export const runSelectedSchema = z.object({
+    body: z.object({ keys: z.array(rowKey).min(1).max(500) })
+});
+
+export const feePaymentIdParamSchema = z.object({
+    params: z.object({ feePaymentId: z.string().regex(/^\d+$/) })
+});
+
+export const savePlanSchema = z.object({
+    params: z.object({ feePaymentId: z.string().regex(/^\d+$/) }),
+    body: z.object({
+        instalments: z
+            .array(
+                z.object({
+                    dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Due date must be YYYY-MM-DD'),
+                    amount: z.number().int().min(1),
+                    notes: z.string().max(300).nullable().optional()
+                })
+            )
+            .max(24)
+    })
+});

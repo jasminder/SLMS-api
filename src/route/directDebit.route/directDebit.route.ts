@@ -17,7 +17,14 @@ import {
     listDirectDebitFamiliesHandler,
     listFamilyAccessHandler,
     removeFamilyAccessHandler,
-    runDirectDebitNowHandler,
+    getMyDirectDebitActivityHandler,
+    listReadyToDebitHandler,
+    runSelectedHandler,
+    sendNoticesHandler,
+    listRunsHandler,
+    getPlanHandler,
+    savePlanHandler,
+    studentPlansHandler,
     searchDirectDebitFamiliesHandler,
     updateDirectDebitSettingsHandler,
     cancelMyDirectDebitHandler,
@@ -36,6 +43,10 @@ import {
     previewDirectDebitEmailSchema,
     saveDirectDebitEmailSchema,
     familySearchSchema,
+    feePaymentIdParamSchema,
+    readyToDebitQuerySchema,
+    runSelectedSchema,
+    savePlanSchema,
     studentIdParamSchema,
     updateDirectDebitSettingsSchema
 } from '../../schema/directDebit.dto/directDebit.dto';
@@ -44,6 +55,7 @@ import {
 export const studentDirectDebitRoute = express.Router();
 studentDirectDebitRoute.route('/').get(protectRoute, restrict('STUDENT'), asyncErrorHandler(getMyDirectDebitHandler));
 studentDirectDebitRoute.route('/setup-session').post(validate(createSetupSessionSchema), protectRoute, restrict('STUDENT'), asyncErrorHandler(createDirectDebitSetupHandler));
+studentDirectDebitRoute.route('/activity').get(protectRoute, restrict('STUDENT'), asyncErrorHandler(getMyDirectDebitActivityHandler));
 studentDirectDebitRoute.route('/cancel').post(protectRoute, restrict('STUDENT'), asyncErrorHandler(cancelMyDirectDebitHandler));
 
 // Mounted at /api/v1/admin/direct-debit
@@ -63,7 +75,13 @@ adminDirectDebitRoute.route('/access').get(...admin, asyncErrorHandler(listFamil
 adminDirectDebitRoute.route('/access').post(validate(addFamilyAccessSchema), ...admin, asyncErrorHandler(addFamilyAccessHandler));
 adminDirectDebitRoute.route('/access/:id').delete(validate(accessIdParamSchema), ...admin, asyncErrorHandler(removeFamilyAccessHandler));
 adminDirectDebitRoute.route('/charges').get(...admin, asyncErrorHandler(listDirectDebitChargesHandler));
-adminDirectDebitRoute.route('/run-now').post(...admin, asyncErrorHandler(runDirectDebitNowHandler));
+adminDirectDebitRoute.route('/ready').get(validate(readyToDebitQuerySchema), ...admin, asyncErrorHandler(listReadyToDebitHandler));
+adminDirectDebitRoute.route('/run').post(validate(runSelectedSchema), ...admin, asyncErrorHandler(runSelectedHandler));
+adminDirectDebitRoute.route('/notice').post(validate(runSelectedSchema), ...admin, asyncErrorHandler(sendNoticesHandler));
+adminDirectDebitRoute.route('/runs').get(...admin, asyncErrorHandler(listRunsHandler));
+adminDirectDebitRoute.route('/plan/:feePaymentId').get(validate(feePaymentIdParamSchema), ...admin, asyncErrorHandler(getPlanHandler));
+adminDirectDebitRoute.route('/plan/:feePaymentId').put(validate(savePlanSchema), ...admin, asyncErrorHandler(savePlanHandler));
+adminDirectDebitRoute.route('/student/:studentId/plans').get(validate(studentIdParamSchema), ...admin, asyncErrorHandler(studentPlansHandler));
 adminDirectDebitRoute.route('/emails').get(...admin, asyncErrorHandler(listDirectDebitEmailsHandler));
 adminDirectDebitRoute.route('/emails/:key').put(validate(saveDirectDebitEmailSchema), ...admin, asyncErrorHandler(saveDirectDebitEmailHandler));
 adminDirectDebitRoute.route('/emails/:key/reset').post(validate(directDebitEmailKeySchema), ...admin, asyncErrorHandler(resetDirectDebitEmailHandler));

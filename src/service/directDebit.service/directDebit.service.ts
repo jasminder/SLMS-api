@@ -5,9 +5,10 @@
  * - One mandate per family LOGIN. Siblings share the login email (personalDetails.email), so one mandate pays them all.
  * - Bank details are collected on a Stripe-hosted Checkout page (mode "setup", au_becs_debit). Stripe shows the DDR
  *   service agreement; only the BSB and last 4 digits are stored here.
- * - No Stripe Subscriptions: the daily job debits the EXISTING invoices on their due date, one PaymentIntent per invoice.
- * - Which invoices: those falling due on/after the day the mandate became active. At setup the parent may also opt to
- *   pay the balance already due (invoices due before that day): one debit per invoice straight away.
+ * - No Stripe Subscriptions: the EXISTING invoices are debited, one PaymentIntent per invoice or instalment.
+ * - Manual runs (client decision, 1 Dec 2026): nothing is debited automatically. The office picks rows on
+ *   Administration > Direct Debit > Ready to debit and presses Run (directDebitRuns.service.ts). An invoice may carry an
+ *   instalment plan (InvoiceInstalment); each instalment is debited for its own amount.
  * - A debit takes 2-4 business days to clear. While it does, FeePayment.directDebitInFlight blocks card payment,
  *   office payment and the overdue job, so the invoice cannot be paid twice.
  * - A failed debit is NOT retried automatically: the parent and the office are emailed and it shows on the admin
@@ -16,14 +17,16 @@
  *   office only, see docs/gotchas.md) and reported to the office instead.
  */
 import Stripe from 'stripe';
-import { DirectDebitChargeReason, PaymentMethod, PaymentStatus, Prisma } from '@prisma/client';
+import { PaymentMethod, PaymentStatus } from '@prisma/client';
 import { db } from '../../utils/db.server';
 import { customError } from '../../utils/customError';
 import { sendDirectDebitEmail } from './directDebitEmails.service';
-import { allowedEmails, describeSchedule, getDirectDebitSettings, isFamilyAllowed, nextRunOnOrAfter, recordRunSummary } from './directDebitSettings.service';
+import { getDirectDebitSettings, isFamilyAllowed } from './directDebitSettings.service';
 
 export const DIRECT_DEBIT_RECEIVED_BY = 'Direct debit (BECS) - Stripe';
 const PURPOSE_SETUP = 'becs_setup';
+/** Shown to parents (web + app) and in the setup email: when their invoices are debited. */
+export const DEBIT_WHEN_TEXT = 'when the school office processes invoices and instalments that are due';
 const PURPOSE_DEBIT = 'becs_debit';
 /** Webhook DB updates run several queries in one transaction; Prisma's 5 s default is too tight when the DB is slow or remote. */
 const TX_OPTIONS = { maxWait: 10_000, timeout: 30_000 };
@@ -34,7 +37,7 @@ const TX_OPTIONS = { maxWait: 10_000, timeout: 30_000 };
  * Direct debit can run on its own Stripe key (STRIPE_BECS_SECRET_KEY, e.g. a test key) while card payments keep using
  * STRIPE_SECRET_KEY (live). Leave STRIPE_BECS_SECRET_KEY unset to run direct debit on the main key.
  */
-function stripeClient(): Stripe {
+export function stripeClient(): Stripe {
     const raw = (process.env.STRIPE_BECS_SECRET_KEY || process.env.STRIPE_SECRET_KEY || '').trim().replace(/^['"]|['"]$/g, '');
     if (!raw.startsWith('sk_') && !raw.startsWith('rk_')) {
         throw customError('Stripe is not configured on the server (STRIPE_BECS_SECRET_KEY / STRIPE_SECRET_KEY).', 'fail', 500, true);
@@ -58,17 +61,9 @@ export function constructDirectDebitWebhookEvent(body: Buffer, signature: string
 }
 
 /** Office alert address: Administration > Direct Debit setting, else OFFICE_EMAIL / EMAIL_FROM from the env. */
-async function officeEmail(): Promise<string | undefined> {
+export async function officeEmail(): Promise<string | undefined> {
     const s = await getDirectDebitSettings();
     return s.officeEmail || process.env.OFFICE_EMAIL || process.env.EMAIL_FROM || undefined;
-}
-
-/** Active mandates the current settings allow to be debited (switched on + family allowed). */
-async function debitableMandates() {
-    const settings = await getDirectDebitSettings();
-    const allowed = await allowedEmails(settings);
-    const mandates = await db.directDebitMandate.findMany({ where: { status: 'ACTIVE', stripeMandateId: { not: null } } });
-    return { settings, mandates: allowed === null ? mandates : mandates.filter((m) => allowed.has(m.email.trim().toLowerCase())) };
 }
 
 function webBaseUrl(): string {
@@ -104,28 +99,21 @@ function startOfToday(): Date {
     return d;
 }
 
-function startOfDay(date: Date): Date {
+export function startOfDay(date: Date): Date {
     const d = new Date(date);
     d.setHours(0, 0, 0, 0);
     return d;
 }
 
-function endOfDayInDays(days: number): Date {
-    const d = startOfToday();
-    d.setDate(d.getDate() + days);
-    d.setHours(23, 59, 59, 999);
-    return d;
-}
+export const money = (n: number) => `$${n.toLocaleString('en-AU')}`;
+export const fmtDate = (d: Date) => d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' });
 
-const money = (n: number) => `$${n.toLocaleString('en-AU')}`;
-const fmtDate = (d: Date) => d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' });
-
-function log(...args: unknown[]) {
+export function log(...args: unknown[]) {
     console.log('[direct-debit]', ...args);
 }
 
 /** Students covered by a family login (same rule as the app's student switcher). Active students only. */
-async function familyStudents(email: string) {
+export async function familyStudents(email: string) {
     return db.student.findMany({
         where: {
             personalDetails: { email: { equals: email.trim(), mode: 'insensitive' } },
@@ -141,18 +129,8 @@ async function familyStudents(email: string) {
     });
 }
 
-const studentName = (s: { personalDetails: { firstName: string; lastName: string } | null } | null | undefined) =>
+export const studentName = (s: { personalDetails: { firstName: string; lastName: string } | null } | null | undefined) =>
     s?.personalDetails ? `${s.personalDetails.firstName} ${s.personalDetails.lastName}`.trim() : 'Student';
-
-/** Unpaid invoices of the given students that a debit could cover. */
-function unpaidInvoiceWhere(studentIds: number[]): Prisma.FeePaymentWhereInput {
-    return {
-        studentTermFee: { studentId: { in: studentIds } },
-        dueAmount: { gt: 0 },
-        status: { not: PaymentStatus.PAID },
-        directDebitInFlight: false
-    };
-}
 
 // ---------- parent: status / setup / cancel ----------
 
@@ -169,10 +147,11 @@ export async function getMandateForUser(userId: number) {
     }
     const students = user ? await familyStudents(user.email) : [];
     const studentIds = students.map((s) => s.id);
+    // What is actually being debited (an instalment is less than the invoice balance).
     const processing = studentIds.length
-        ? await db.feePayment.findMany({
-              where: { studentTermFee: { studentId: { in: studentIds } }, directDebitInFlight: true },
-              select: { id: true, dueAmount: true }
+        ? await db.directDebitCharge.findMany({
+              where: { studentId: { in: studentIds }, status: 'PROCESSING' },
+              select: { id: true, amount: true }
           })
         : [];
     return {
@@ -191,12 +170,16 @@ export async function getMandateForUser(userId: number) {
         canSetUp,
         /** false = set up, but the school has switched direct debit off (or removed this family): nothing is debited. */
         debitsRunning: canSetUp,
-        allowPayExistingBalance: settings.allowPayExistingBalance,
-        reminderDaysBefore: settings.reminderDaysBefore,
-        /** e.g. "every Monday": invoices are debited at the first run on or after their due date. */
-        schedule: describeSchedule(settings),
+        /** The office decides what is debited, so the setup page no longer offers to pay the balance due now. */
+        allowPayExistingBalance: false,
+        /** No automatic reminder emails: the office sends a notice from the panel before a run. */
+        reminderDaysBefore: 0,
+        /** Kept for app builds up to 1.0.1 (66), which word "every day" as "on each due date". */
+        schedule: 'every day',
+        /** Wording for when invoices are debited (web, newer app builds). */
+        whenText: DEBIT_WHEN_TEXT,
         processingCount: processing.length,
-        processingAmount: processing.reduce((sum, f) => sum + f.dueAmount, 0)
+        processingAmount: processing.reduce((sum, c) => sum + c.amount, 0)
     };
 }
 
@@ -210,7 +193,8 @@ export async function createSetupSession(userId: number, payExistingBalance: boo
     if (!(await isFamilyAllowed(user.email, settings))) {
         throw customError('Direct debit is not available for this family. Please contact the school office.', 'fail', 403, true);
     }
-    if (!settings.allowPayExistingBalance) payExistingBalance = false;
+    // The office decides what is debited (manual runs): nothing is debited at setup.
+    payExistingBalance = false;
     const students = await familyStudents(user.email);
     if (!students.length) {
         throw customError('No current students are linked to this login.', 'fail', 400, true);
@@ -389,197 +373,87 @@ export async function acknowledgeCharge(chargeId: number, adminEmail: string) {
 
 // ---------- debiting ----------
 
-type ChargeOutcome = { feePaymentId: number; amount: number; ok: boolean; message?: string; label?: string };
+export type DebitRowInput = {
+    feePaymentId: number;
+    studentId: number;
+    /** Dollars to debit: the instalment's amount, or the invoice balance when there is no plan. */
+    amount: number;
+    invoiceName: string;
+    instalmentId?: number | null;
+};
+export type DebitOutcome = { feePaymentId: number; instalmentId: number | null; amount: number; ok: boolean; chargeId?: number; message?: string };
 
 /**
- * Starts one debit for one invoice. Claims the invoice first (directDebitInFlight false -> true in a single
- * conditional update) so two runs, or a card payment racing it, cannot both go ahead.
+ * Starts one debit (one invoice, or one instalment of it). Claims the invoice first (directDebitInFlight false -> true
+ * in a single conditional update), and the instalment (UPCOMING/FAILED -> PROCESSING), so two runs, two admins, or a
+ * card payment racing it cannot both go ahead. Never debits more than the invoice's balance.
  */
-async function debitInvoice(
+export async function debitRow(
     mandate: { id: number; stripeCustomerId: string; stripePaymentMethodId: string | null; stripeMandateId: string | null; email: string },
-    invoice: { id: number; dueAmount: number; studentId: number; invoiceName: string },
-    reason: DirectDebitChargeReason
-): Promise<ChargeOutcome> {
-    if (!mandate.stripePaymentMethodId || !mandate.stripeMandateId) {
-        return { feePaymentId: invoice.id, amount: invoice.dueAmount, ok: false, message: 'mandate has no bank account' };
-    }
+    row: DebitRowInput,
+    runId: number | null
+): Promise<DebitOutcome> {
+    const base = { feePaymentId: row.feePaymentId, instalmentId: row.instalmentId ?? null, amount: row.amount };
+    if (!mandate.stripePaymentMethodId || !mandate.stripeMandateId) return { ...base, ok: false, message: 'mandate has no bank account' };
+    if (!(row.amount > 0)) return { ...base, ok: false, message: 'nothing to debit' };
+
     const claimed = await db.feePayment.updateMany({
-        where: { id: invoice.id, directDebitInFlight: false, dueAmount: { gt: 0 }, status: { not: PaymentStatus.PAID } },
+        where: { id: row.feePaymentId, directDebitInFlight: false, dueAmount: { gte: row.amount }, status: { not: PaymentStatus.PAID } },
         data: { directDebitInFlight: true }
     });
-    if (claimed.count !== 1) return { feePaymentId: invoice.id, amount: invoice.dueAmount, ok: false, message: 'invoice changed, skipped' };
+    if (claimed.count !== 1) return { ...base, ok: false, message: 'invoice changed since the list was loaded, skipped' };
+    if (row.instalmentId) {
+        const inst = await db.invoiceInstalment.updateMany({
+            where: { id: row.instalmentId, feePaymentId: row.feePaymentId, status: { in: ['UPCOMING', 'FAILED'] } },
+            data: { status: 'PROCESSING' }
+        });
+        if (inst.count !== 1) {
+            await db.feePayment.update({ where: { id: row.feePaymentId }, data: { directDebitInFlight: false } });
+            return { ...base, ok: false, message: 'instalment changed since the list was loaded, skipped' };
+        }
+    }
 
     const charge = await db.directDebitCharge.create({
-        data: { mandateId: mandate.id, feePaymentId: invoice.id, studentId: invoice.studentId, amount: invoice.dueAmount, reason, status: 'PROCESSING' }
+        data: {
+            mandateId: mandate.id,
+            feePaymentId: row.feePaymentId,
+            studentId: row.studentId,
+            amount: row.amount,
+            reason: 'SCHEDULED',
+            status: 'PROCESSING',
+            instalmentId: row.instalmentId ?? null,
+            runId
+        }
     });
     try {
         const intent = await stripeClient().paymentIntents.create(
             {
-                amount: Math.round(invoice.dueAmount * 100),
+                amount: Math.round(row.amount * 100),
                 currency: 'aud',
                 customer: mandate.stripeCustomerId,
                 payment_method: mandate.stripePaymentMethodId,
                 mandate: mandate.stripeMandateId,
                 payment_method_types: ['au_becs_debit'],
                 confirm: true,
-                description: `${invoice.invoiceName} (direct debit)`.slice(0, 200),
+                description: `${row.invoiceName} (direct debit)`.slice(0, 200),
                 metadata: {
                     purpose: PURPOSE_DEBIT,
                     chargeId: String(charge.id),
-                    feePaymentId: String(invoice.id),
-                    studentId: String(invoice.studentId)
+                    feePaymentId: String(row.feePaymentId),
+                    studentId: String(row.studentId),
+                    ...(row.instalmentId ? { instalmentId: String(row.instalmentId) } : {})
                 }
             },
             { idempotencyKey: `slms-becs-charge-${charge.id}` }
         );
         await db.directDebitCharge.update({ where: { id: charge.id }, data: { stripePaymentIntentId: intent.id } });
-        log(`debit started charge=${charge.id} invoice=${invoice.id} $${invoice.dueAmount} intent=${intent.id} status=${intent.status}`);
-        return { feePaymentId: invoice.id, amount: invoice.dueAmount, ok: true };
+        log(`debit started charge=${charge.id} invoice=${row.feePaymentId} instalment=${row.instalmentId ?? '-'} $${row.amount} intent=${intent.id} status=${intent.status}`);
+        return { ...base, ok: true, chargeId: charge.id };
     } catch (e: any) {
         const message = e?.message ?? String(e);
         await markChargeFailed(charge.id, `Could not start the debit: ${message}`);
-        return { feePaymentId: invoice.id, amount: invoice.dueAmount, ok: false, message };
+        return { ...base, ok: false, chargeId: charge.id, message };
     }
-}
-
-async function loadInvoicesForDebit(where: Prisma.FeePaymentWhereInput) {
-    const rows = await db.feePayment.findMany({
-        where,
-        orderBy: { dueDate: 'asc' },
-        select: {
-            id: true,
-            dueAmount: true,
-            dueDate: true,
-            studentTermFee: { select: { studentId: true } },
-            feeTemplate: { select: { invoiceName: true } }
-        }
-    });
-    return rows
-        .filter((r) => r.studentTermFee?.studentId != null)
-        .map((r) => ({
-            id: r.id,
-            dueAmount: r.dueAmount,
-            dueDate: r.dueDate,
-            studentId: r.studentTermFee!.studentId,
-            invoiceName: r.feeTemplate?.invoiceName ?? `Invoice #${r.id}`
-        }));
-}
-
-/** Debits for one family, skipping students who hold credit (reported to the office). */
-async function debitFamily(
-    mandate: { id: number; stripeCustomerId: string; stripePaymentMethodId: string | null; stripeMandateId: string | null; email: string },
-    invoiceWhere: (studentIds: number[]) => Prisma.FeePaymentWhereInput,
-    reason: DirectDebitChargeReason
-) {
-    const students = await familyStudents(mandate.email);
-    const withCredit = students.filter((s) => s.creditBalance > 0);
-    const studentIds = students.filter((s) => s.creditBalance <= 0).map((s) => s.id);
-    const outcomes: ChargeOutcome[] = [];
-    if (studentIds.length) {
-        const invoices = await loadInvoicesForDebit(invoiceWhere(studentIds));
-        // Never two debits for the same invoice, even after a failure (no automatic retry).
-        const already = await db.directDebitCharge.findMany({ where: { feePaymentId: { in: invoices.map((i) => i.id) } }, select: { feePaymentId: true } });
-        const done = new Set(already.map((a) => a.feePaymentId));
-        for (const inv of invoices) {
-            if (done.has(inv.id)) continue;
-            const name = studentName(students.find((st) => st.id === inv.studentId));
-            outcomes.push({ ...(await debitInvoice(mandate, inv, reason)), label: `${name}: ${inv.invoiceName}` });
-        }
-    }
-    if (withCredit.length) {
-        const owing = await loadInvoicesForDebit(invoiceWhere(withCredit.map((s) => s.id)));
-        if (owing.length) {
-            const lines = withCredit.map((s) => `- ${studentName(s)} (Akaal ID ${s.akaalId ?? s.id}): credit ${money(s.creditBalance)}`).join('\n');
-            await notifyOffice('OFFICE_CREDIT_SKIPPED', { familyEmail: mandate.email, studentLines: lines });
-        }
-    }
-    return outcomes;
-}
-
-/** Daily job: debit invoices due today (or earlier, but not before the mandate started) for every active mandate. */
-export async function runDailyDirectDebits() {
-    const { settings, mandates } = await debitableMandates();
-    if (!settings.enabled) {
-        log('daily run skipped: direct debit is switched off');
-        return { mandates: 0, started: 0, failed: 0 };
-    }
-    const endToday = endOfDayInDays(0);
-    let started = 0;
-    let failed = 0;
-    for (const m of mandates) {
-        const from = startOfDay(m.activatedAt ?? new Date());
-        const outcomes = await debitFamily(
-            m,
-            (ids) => ({ ...unpaidInvoiceWhere(ids), dueDate: { gte: from, lte: endToday } }),
-            'SCHEDULED'
-        );
-        started += outcomes.filter((o) => o.ok).length;
-        failed += outcomes.filter((o) => !o.ok).length;
-        const okOnes = outcomes.filter((o) => o.ok);
-        if (okOnes.length) {
-            const total = okOnes.reduce((s, o) => s + o.amount, 0);
-            await sendDirectDebitEmail('DEBIT_STARTED', m.email, {
-                amount: money(total),
-                bankLast4: m.bankLast4,
-                invoiceCount: okOnes.length,
-                invoiceLines: okOnes.map((o) => `- ${o.label ?? `Invoice #${o.feePaymentId}`}, ${money(o.amount)}`).join('\n')
-            });
-        }
-    }
-    log(`daily run: ${mandates.length} active mandate(s), ${started} debit(s) started, ${failed} not started`);
-    return { mandates: mandates.length, started, failed };
-}
-
-/**
- * Reminder emails, run once a day whatever the debit frequency. Each unpaid invoice is debited at the first run on or
- * after its due date (its "debit day"); the family is emailed when that debit day is within reminderDaysBefore days.
- * One email per family listing those invoices, sent once per invoice.
- */
-export async function sendDirectDebitReminders() {
-    const { settings, mandates } = await debitableMandates();
-    if (!settings.enabled || settings.reminderDaysBefore <= 0) return { emails: 0 };
-    const today = startOfToday();
-    const msDay = 24 * 60 * 60 * 1000;
-    // The debit day is on/after the due date, so only invoices due by the end of the reminder window can qualify.
-    const lookAhead = endOfDayInDays(settings.reminderDaysBefore);
-    let emails = 0;
-    for (const m of mandates) {
-        const students = await familyStudents(m.email);
-        const ids = students.filter((s) => s.creditBalance <= 0).map((s) => s.id);
-        if (!ids.length) continue;
-        const from = startOfDay(m.activatedAt ?? new Date());
-        const candidates = await loadInvoicesForDebit({
-            ...unpaidInvoiceWhere(ids),
-            dueDate: { gte: from, lte: lookAhead },
-            directDebitReminderSentAt: null
-        });
-        const already = await db.directDebitCharge.findMany({ where: { feePaymentId: { in: candidates.map((c) => c.id) } }, select: { feePaymentId: true } });
-        const charged = new Set(already.map((a) => a.feePaymentId));
-        const upcoming = candidates
-            .filter((i) => !charged.has(i.id))
-            .map((i) => ({ ...i, debitOn: nextRunOnOrAfter(settings, i.dueDate < today ? today : i.dueDate) }))
-            .filter((i) => {
-                if (!i.debitOn) return false;
-                const days = Math.round((startOfDay(i.debitOn).getTime() - today.getTime()) / msDay);
-                return days >= 1 && days <= settings.reminderDaysBefore;
-            });
-        if (!upcoming.length) continue;
-        const names = new Map(students.map((s) => [s.id, studentName(s)]));
-        const lines = upcoming
-            .map((i) => `- ${names.get(i.studentId)}: ${i.invoiceName}, ${money(i.dueAmount)} (due ${fmtDate(i.dueDate)}), debited on ${fmtDate(i.debitOn!)}`)
-            .join('\n');
-        const sent = await sendDirectDebitEmail('REMINDER', m.email, {
-            bankLast4: m.bankLast4,
-            invoiceLines: lines,
-            total: money(upcoming.reduce((sum, i) => sum + i.dueAmount, 0))
-        });
-        if (sent) {
-            emails++;
-            await db.feePayment.updateMany({ where: { id: { in: upcoming.map((i) => i.id) } }, data: { directDebitReminderSentAt: new Date() } });
-        }
-    }
-    log(`reminders: ${emails} email(s) sent`);
-    return { emails };
 }
 
 // ---------- webhooks ----------
@@ -590,7 +464,7 @@ async function notifyOffice(key: string, vars: Record<string, string | number | 
     await sendDirectDebitEmail(key, to, vars);
 }
 
-/** Setup page finished: record the bank account + mandate, then optionally debit the balance already due. */
+/** Setup page finished: record the bank account + mandate. Nothing is debited here: the office runs debits. */
 async function activateFromSetupIntent(setupIntentId: string) {
     const stripe = stripeClient();
     const si = await stripe.setupIntents.retrieve(setupIntentId, { expand: ['payment_method', 'mandate'] });
@@ -629,25 +503,15 @@ async function activateFromSetupIntent(setupIntentId: string) {
     }
     log(`mandate ${updated.id} ACTIVE (${updated.email}) bsb ${updated.bsbNumber} ****${updated.bankLast4}`);
 
-    let balanceText = '';
-    if (si.metadata.payExistingBalance === 'true') {
-        const before = startOfDay(updated.activatedAt!);
-        const outcomes = await debitFamily(updated, (ids) => ({ ...unpaidInvoiceWhere(ids), dueDate: { lt: before } }), 'SETUP_BALANCE');
-        const ok = outcomes.filter((o) => o.ok);
-        if (ok.length) balanceText = `As requested, we have also started a debit of ${money(ok.reduce((s, o) => s + o.amount, 0))} for ${ok.length} invoice(s) already due. It takes 2-4 business days to clear.`;
-    }
-    const ddSettings = await getDirectDebitSettings();
-    const reminderDays = ddSettings.reminderDaysBefore;
-    const scheduleText = ddSettings.frequency === 'DAILY' ? 'on their due date' : `${describeSchedule(ddSettings)}, for invoices due since the last debit`;
     const family = await familyStudents(updated.email);
     await sendDirectDebitEmail('SETUP_CONFIRMED', updated.email, {
         studentNames: family.map(studentName).join(', '),
         bsb: updated.bsbNumber,
         bankLast4: updated.bankLast4,
-        schedule: scheduleText,
-        reminderText: reminderDays > 0 ? ` We will email you ${reminderDays} day(s) before each debit.` : '',
+        schedule: DEBIT_WHEN_TEXT,
+        reminderText: ' The office will let you know before each debit.',
         agreementLink: updated.mandateUrl,
-        balanceText
+        balanceText: ''
     });
 }
 
@@ -657,6 +521,9 @@ async function markChargeFailed(chargeId: number, message: string) {
     const today = startOfToday();
     await db.$transaction(async (tx) => {
         await tx.directDebitCharge.update({ where: { id: chargeId }, data: { status: 'FAILED', failureMessage: message } });
+        if (charge.instalmentId) {
+            await tx.invoiceInstalment.updateMany({ where: { id: charge.instalmentId, status: 'PROCESSING' }, data: { status: 'FAILED' } });
+        }
         const fp = await tx.feePayment.findUnique({ where: { id: charge.feePaymentId } });
         if (!fp) return;
         // The overdue job skipped this invoice while the debit was clearing, so mark it overdue here when it is past due.
@@ -708,6 +575,9 @@ async function markChargeSucceeded(intent: Stripe.PaymentIntent) {
     const today = startOfToday();
     await db.$transaction(async (tx) => {
         await tx.directDebitCharge.update({ where: { id: charge.id }, data: { status: 'SUCCEEDED', stripePaymentIntentId: intent.id } });
+        if (charge.instalmentId) {
+            await tx.invoiceInstalment.updateMany({ where: { id: charge.instalmentId, status: { in: ['PROCESSING', 'FAILED'] } }, data: { status: 'PAID' } });
+        }
         const fp = await tx.feePayment.findUnique({ where: { id: charge.feePaymentId } });
         if (!fp) return;
         const newDue = Math.max(0, fp.dueAmount - paid);
@@ -824,34 +694,4 @@ export function assertNoDirectDebitInFlight(feePayment: { directDebitInFlight?: 
             true
         );
     }
-}
-
-/**
- * One run of the job. "debits": the debit run (scheduled run day, or Run now). "reminders": the daily reminder emails.
- * Records a one-line summary for the Settings tab.
- */
-export async function runDirectDebitJob(trigger: 'schedule' | string, parts: { debits: boolean; reminders: boolean } = { debits: true, reminders: true }) {
-    const out: string[] = [];
-    if (parts.debits) {
-        try {
-            const r = await runDailyDirectDebits();
-            out.push(`${r.started} debit(s) started, ${r.failed} not started, ${r.mandates} family(ies) checked`);
-        } catch (error: any) {
-            console.error('[direct-debit] debit run failed:', error);
-            out.push(`debit run failed: ${error?.message ?? error}`);
-        }
-    }
-    if (parts.reminders) {
-        try {
-            const r = await sendDirectDebitReminders();
-            out.push(`${r.emails} reminder email(s)`);
-        } catch (error: any) {
-            console.error('[direct-debit] reminders failed:', error);
-            out.push(`reminders failed: ${error?.message ?? error}`);
-        }
-    }
-    const summary = `${trigger === 'schedule' ? 'Scheduled run' : `Run now by ${trigger}`}: ${out.join('; ')}`;
-    if (parts.debits) await recordRunSummary(summary);
-    log(summary);
-    return { summary };
 }

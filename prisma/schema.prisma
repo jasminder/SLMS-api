@@ -392,6 +392,7 @@ model FeePayment {
   directDebitInFlight       Boolean              @default(false)
   /// BECS direct debit: when the "we will debit this soon" email went out (sent once).
   directDebitReminderSentAt DateTime?
+  instalments               InvoiceInstalment[]
 }
 
 model FeeTemplate {
@@ -1648,10 +1649,16 @@ model DirectDebitCharge {
   officeAcknowledgedBy  String?
   createdAt             DateTime                @default(now())
   updatedAt             DateTime                @updatedAt
+  instalmentId          Int?
+  runId                 Int?
   mandate               DirectDebitMandate      @relation(fields: [mandateId], references: [id], onDelete: Cascade)
+  instalment            InvoiceInstalment?      @relation(fields: [instalmentId], references: [id], onDelete: SetNull)
+  run                   DirectDebitRun?         @relation(fields: [runId], references: [id], onDelete: SetNull)
 
   @@index([feePaymentId])
   @@index([status])
+  @@index([instalmentId])
+  @@index([runId])
 }
 
 enum DirectDebitMandateStatus {
@@ -1735,4 +1742,45 @@ model DirectDebitEmailTemplate {
   enabled   Boolean  @default(true)
   updatedAt DateTime @updatedAt
   updatedBy String?
+}
+
+/// One part of an invoice's instalment plan. The invoice keeps its own amount and balance; each instalment is debited
+/// on its own and recorded as a payment line against the invoice.
+model InvoiceInstalment {
+  id           Int                     @id @default(autoincrement())
+  feePaymentId Int
+  number       Int
+  dueDate      DateTime
+  amount       Int
+  status       InvoiceInstalmentStatus @default(UPCOMING)
+  notes        String?
+  createdBy    String?
+  createdAt    DateTime                @default(now())
+  updatedAt    DateTime                @updatedAt
+  feePayment   FeePayment              @relation(fields: [feePaymentId], references: [id], onDelete: Cascade)
+  charges      DirectDebitCharge[]
+
+  @@index([feePaymentId])
+  @@index([status, dueDate])
+}
+
+enum InvoiceInstalmentStatus {
+  UPCOMING
+  PROCESSING
+  PAID
+  FAILED
+  CANCELLED
+}
+
+/// One press of "Run direct debit" by the office.
+model DirectDebitRun {
+  id        Int                 @id @default(autoincrement())
+  runBy     String
+  rowCount  Int                 @default(0)
+  started   Int                 @default(0)
+  skipped   Int                 @default(0)
+  total     Int                 @default(0)
+  summary   String?
+  createdAt DateTime            @default(now())
+  charges   DirectDebitCharge[]
 }

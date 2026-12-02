@@ -36,7 +36,7 @@ export const DIRECT_DEBIT_EMAILS: TemplateDef[] = [
             studentNames: 'Children covered by this login',
             bsb: 'BSB',
             bankLast4: 'Last 4 digits of the account',
-            schedule: 'When invoices are debited, e.g. "on their due date" or "every Monday"',
+            schedule: 'When invoices are debited (the office runs direct debit)',
             reminderText: 'Sentence about reminder emails (empty when reminders are off)',
             agreementLink: 'Link to the Direct Debit Request service agreement (may be empty)',
             balanceText: 'Sentence about the balance debited at setup (empty when not chosen)'
@@ -62,7 +62,7 @@ export const DIRECT_DEBIT_EMAILS: TemplateDef[] = [
         key: 'REMINDER',
         audience: 'PARENT',
         name: 'Upcoming debit reminder',
-        when: 'Sent to the parent before each debit day (days set on the Settings tab).',
+        when: 'Sent to the parent when the office presses Send notice on the Ready to debit tab.',
         placeholders: { ...COMMON, bankLast4: 'Last 4 digits of the account', invoiceLines: 'One line per invoice: student, invoice, amount, due date, debit date', total: 'Total to be debited' },
         subject: '{{schoolName}}: upcoming school fees direct debit',
         body:
@@ -74,7 +74,7 @@ export const DIRECT_DEBIT_EMAILS: TemplateDef[] = [
         key: 'DEBIT_STARTED',
         audience: 'PARENT',
         name: 'Debit started',
-        when: 'Sent to the parent when the debit run takes money for their invoices.',
+        when: 'Sent to the parent when the office runs direct debit for their invoices or instalments.',
         placeholders: { ...COMMON, amount: 'Total being debited', bankLast4: 'Last 4 digits of the account', invoiceCount: 'Number of invoices', invoiceLines: 'One line per invoice' },
         subject: '{{schoolName}}: school fees direct debit started',
         body:

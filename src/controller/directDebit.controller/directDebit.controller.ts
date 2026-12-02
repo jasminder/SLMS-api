@@ -7,9 +7,9 @@ import {
     getMandateForUser,
     listChargesNeedingAttention,
     directDebitStripeMode,
-    runDirectDebitJob,
     setMandateStatusByAdmin
 } from '../../service/directDebit.service/directDebit.service';
+import { familyDirectDebitActivity, getPlan, listReadyToDebit, listRuns, plansForStudent, runSelected, savePlan, sendNotices } from '../../service/directDebit.service/directDebitRuns.service';
 import {
     addFamilyAccess,
     describeSchedule,
@@ -86,8 +86,34 @@ export const searchDirectDebitFamiliesHandler = async (req: Request, res: Respon
 export const listDirectDebitChargesHandler = async (_req: Request, res: Response) => {
     res.status(200).json(await listRecentCharges(100));
 };
-export const runDirectDebitNowHandler = async (req: Request, res: Response) => {
-    res.status(200).json(await runDirectDebitJob(req.user!.email));
+
+// Admin: Ready to debit / Runs / instalment plans
+/** YYYY-MM-DD as midnight in the process timezone (school time on the server). */
+const localDay = (ymd: string) => {
+    const [y, m, d] = ymd.split('-').map(Number);
+    return new Date(y, m - 1, d);
+};
+export const listReadyToDebitHandler = async (req: Request, res: Response) => {
+    const q = req.query as { dueBy?: string; termId?: string; search?: string };
+    res.status(200).json(await listReadyToDebit({ dueBy: q.dueBy ? localDay(q.dueBy) : undefined, termId: q.termId ? Number(q.termId) : undefined, search: q.search }));
+};
+export const runSelectedHandler = async (req: Request, res: Response) => {
+    res.status(200).json(await runSelected(req.body.keys, req.user!.email));
+};
+export const sendNoticesHandler = async (req: Request, res: Response) => {
+    res.status(200).json(await sendNotices(req.body.keys));
+};
+export const listRunsHandler = async (_req: Request, res: Response) => {
+    res.status(200).json(await listRuns(30));
+};
+export const getPlanHandler = async (req: Request, res: Response) => {
+    res.status(200).json(await getPlan(Number(req.params.feePaymentId)));
+};
+export const savePlanHandler = async (req: Request, res: Response) => {
+    res.status(200).json(await savePlan(Number(req.params.feePaymentId), req.body.instalments, req.user!.email));
+};
+export const studentPlansHandler = async (req: Request, res: Response) => {
+    res.status(200).json(await plansForStudent(Number(req.params.studentId)));
 };
 
 // Admin: Administration > Direct Debit > Emails
@@ -105,4 +131,9 @@ export const previewDirectDebitEmailHandler = async (req: Request, res: Response
 };
 export const sendTestDirectDebitEmailHandler = async (req: Request, res: Response) => {
     res.status(200).json(await sendTestDirectDebitEmail(req.params.key, req.user!.email, req.body ?? undefined));
+};
+
+/** Parent/student: instalment plans + direct debit history for the family (read-only). */
+export const getMyDirectDebitActivityHandler = async (req: Request, res: Response) => {
+    res.status(200).json(await familyDirectDebitActivity(req.user!.id));
 };
