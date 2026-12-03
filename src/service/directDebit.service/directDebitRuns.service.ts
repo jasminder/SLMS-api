@@ -433,19 +433,27 @@ export async function savePlan(feePaymentId: number, items: Array<{ dueDate: str
             throw customError(`The instalments add up to ${money(sum)}, but ${money(view.toSchedule)} is left to schedule on this invoice.`, 'fail', 400, true);
         }
     }
-    await db.$transaction(async (tx) => {
-        await tx.invoiceInstalment.updateMany({ where: { feePaymentId, status: { in: OPEN } }, data: { status: 'CANCELLED' } });
-        for (const it of items) {
-            await tx.invoiceInstalment.create({
-                data: { feePaymentId, number: 0, dueDate: new Date(it.dueDate), amount: it.amount, notes: it.notes?.trim() || null, createdBy: adminEmail }
-            });
-        }
-        // Number the plan 1..n by due date (paid and in-progress instalments keep their place).
-        const all = await tx.invoiceInstalment.findMany({ where: { feePaymentId, status: { not: 'CANCELLED' } }, orderBy: [{ dueDate: 'asc' }, { id: 'asc' }] });
-        for (let n = 0; n < all.length; n++) {
-            if (all[n].number !== n + 1) await tx.invoiceInstalment.update({ where: { id: all[n].id }, data: { number: n + 1 } });
+    // Number the whole plan 1..n by due date here (paid and in-progress instalments keep theirs in order), then write it
+    // as one batch: a single transaction with no back-and-forth, so it stays quick even far from the database.
+    const kept = inv.instalments.filter((i) => !OPEN.includes(i.status));
+    const merged = [
+        ...kept.map((i) => ({ kind: 'kept' as const, id: i.id, number: i.number, dueDate: i.dueDate })),
+        ...items.map((it, idx) => ({ kind: 'new' as const, idx, dueDate: new Date(it.dueDate) }))
+    ].sort((a, b) => +a.dueDate - +b.dueDate || (a.kind === 'kept' ? -1 : 1));
+    const writes: Prisma.PrismaPromise<unknown>[] = [
+        db.invoiceInstalment.updateMany({ where: { feePaymentId, status: { in: OPEN } }, data: { status: 'CANCELLED' } })
+    ];
+    const created: Prisma.InvoiceInstalmentCreateManyInput[] = [];
+    merged.forEach((m, n) => {
+        if (m.kind === 'kept') {
+            if (m.number !== n + 1) writes.push(db.invoiceInstalment.update({ where: { id: m.id }, data: { number: n + 1 } }));
+        } else {
+            const it = items[m.idx];
+            created.push({ feePaymentId, number: n + 1, dueDate: m.dueDate, amount: it.amount, notes: it.notes?.trim() || null, createdBy: adminEmail });
         }
     });
+    if (created.length) writes.push(db.invoiceInstalment.createMany({ data: created }));
+    await db.$transaction(writes);
     log(`plan saved for invoice ${feePaymentId} by ${adminEmail}: ${items.length} open instalment(s)`);
     return getPlan(feePaymentId);
 }

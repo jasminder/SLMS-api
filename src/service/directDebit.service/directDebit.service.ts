@@ -483,8 +483,10 @@ async function activateFromSetupIntent(setupIntentId: string) {
     if (mandate.stripeMandateId === sMandate.id && mandate.status === 'ACTIVE') return; // already done (event retried)
 
     const previousPm = mandate.stripePaymentMethodId;
-    const updated = await db.directDebitMandate.update({
-        where: { id: rowId },
+    // Stripe sends setup_intent.succeeded and checkout.session.completed together, and both land here. Only the one that
+    // actually switches the row to this mandate goes on (the other finds nothing to change), so the email goes once.
+    const claimed = await db.directDebitMandate.updateMany({
+        where: { id: rowId, NOT: { AND: [{ stripeMandateId: sMandate.id }, { status: 'ACTIVE' }] } },
         data: {
             status: 'ACTIVE',
             stripePaymentMethodId: pm.id,
@@ -498,6 +500,8 @@ async function activateFromSetupIntent(setupIntentId: string) {
             statusReason: previousPm ? 'Bank account changed by the parent' : 'Set up by the parent'
         }
     });
+    if (claimed.count !== 1) return; // the other event already did it
+    const updated = await db.directDebitMandate.findUniqueOrThrow({ where: { id: rowId } });
     if (previousPm && previousPm !== pm.id) {
         await stripe.paymentMethods.detach(previousPm).catch((e) => log('old payment method detach failed:', e?.message));
     }
