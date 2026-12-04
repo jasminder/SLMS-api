@@ -1,3 +1,4 @@
+import { addClassRecordItem } from '../../../service/class.record.add.service/class.record.add.service';
 import { listClassRecordEdits } from '../../../service/class.record.edit.service/class.record.edit.service';
 import { NextFunction, Request, Response } from 'express';
 
@@ -132,4 +133,21 @@ export const getClassRecordsForAdminHandler = async (req: Request, res: Response
     const date = typeof req.query.date === 'string' ? req.query.date : undefined;
     const records = await getClassRecordsForAdmin(date);
     res.status(200).json(records);
+};
+/** Admin adds missing classwork or homework for a past class day from Class Records. */
+export const addClassRecordItemHandler = async (req: Request, res: Response, next: NextFunction) => {
+    const body = req.body ?? {};
+    const result = await addClassRecordItem(
+        {
+            kind: body.kind,
+            date: body.date,
+            termSubjectLevelId: Number(body.termSubjectLevelId),
+            sectionId: Number(body.sectionId),
+            title: body.title,
+            description: body.description,
+            attachments: Array.isArray(body.attachments) ? body.attachments : []
+        },
+        { userId: req.user?.id, email: req.user?.email }
+    );
+    res.status(201).json(result);
 };

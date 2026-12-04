@@ -1323,6 +1323,7 @@ enum PaymentMethod {
   CASH
   OTHER
   CREDIT_BALANCE
+  BANK_TRANSFER
 }
 
 enum PaymentStatus {
@@ -1586,6 +1587,8 @@ model StudentCreditEntry {
   /// the date the money was received or the change took effect
   entryDate            DateTime        @default(now())
   note                 String?
+  /// who took the money (Add credit only, optional)
+  receivedBy           String?
   /// the invoice involved (OVERPAYMENT, APPLIED_TO_INVOICE)
   feePaymentId         Int?
   paymentInstallmentId Int?

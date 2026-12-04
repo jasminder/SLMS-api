@@ -9,7 +9,8 @@ export const addStudentCreditSchema = z.object({
         amount: z.coerce.number().int({ message: 'Use whole dollars' }).positive({ message: 'Please enter an amount above $0' }),
         paymentMethod: z.string().min(1, { message: 'Please choose how the money was received' }),
         entryDate: z.string().min(1, { message: 'Please enter the date the money was received' }),
-        note: z.string().trim().min(1, { message: 'Please add a note' }).max(500)
+        note: z.string().trim().min(1, { message: 'Please add a note' }).max(500),
+        receivedBy: z.string().trim().max(100, { message: 'Received by is too long' }).optional().nullable()
     })
 });
 export type AddStudentCreditSchema = z.infer<typeof addStudentCreditSchema>;

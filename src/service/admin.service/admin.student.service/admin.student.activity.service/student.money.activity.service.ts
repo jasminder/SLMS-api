@@ -22,6 +22,7 @@ const METHOD: Record<string, string> = {
     CREDIT_CARD: 'card',
     SCHOOL: 'at school',
     OTHER: 'other',
+    BANK_TRANSFER: 'bank transfer',
     CREDIT_BALANCE: 'credit balance',
     DISCOUNT: 'waiver',
     NA: 'not recorded'
@@ -122,7 +123,7 @@ export async function getStudentMoneyActivities(studentId: number): Promise<Mone
             actionType: `CREDIT_${c.kind}`,
             description,
             metadata: null,
-            details: join(`credit now ${dollars(c.balanceAfter)}`, c.kind === 'ADDED' && day(c.entryDate) !== day(c.createdAt) ? `received ${day(c.entryDate)}` : null, c.note),
+            details: join(`credit now ${dollars(c.balanceAfter)}`, c.kind === 'ADDED' && day(c.entryDate) !== day(c.createdAt) ? `received ${day(c.entryDate)}` : null, c.receivedBy ? `received by ${c.receivedBy}` : null, c.note),
             performedByEmail: c.createdByEmail ?? 'System',
             createdAt: c.createdAt
         });

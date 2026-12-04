@@ -10,6 +10,7 @@ import {
     findAllAssignedClassesForTeachersHandler,
     findAllAssignedClassesHandler,
     getClassRecordsForAdminHandler,
+    addClassRecordItemHandler,
     findAllSubjectsToAssignTeacherHandler,
     findAllTeachersHandler,
     setTeachingStatusHandler,
@@ -63,5 +64,7 @@ adminTeacherRoute.route('/delete-subject-for-teacher/:teacherId').delete(validat
 adminTeacherRoute.route('/delete-class-for-teacher/:teacherId/:termId').delete(validate(deleteClassToTeacherSchema),protectRoute, restrict('ADMIN'), asyncErrorHandler(deleteClassForTeacherHandler));
 adminTeacherRoute.route('/get-all-classes-for-teachers').get(protectRoute, restrict('ADMIN'),asyncErrorHandler(findAllAssignedClassesHandler));
 adminTeacherRoute.route('/class-records').get(protectRoute, restrict('ADMIN'), asyncErrorHandler(getClassRecordsForAdminHandler));
+// Admin adds missing classwork or homework for a past class day (saved under the class teacher, no notification).
+adminTeacherRoute.route('/class-records/add').post(protectRoute, restrict('ADMIN'), asyncErrorHandler(addClassRecordItemHandler));
 
 export default adminTeacherRoute;

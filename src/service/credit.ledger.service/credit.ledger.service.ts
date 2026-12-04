@@ -19,6 +19,7 @@ export type CreditChange = {
     paymentMethod?: PaymentMethod | null;
     entryDate?: Date;
     note?: string | null;
+    receivedBy?: string | null;
     feePaymentId?: number | null;
     paymentInstallmentId?: number | null;
     actor?: CreditActor;
@@ -46,6 +47,7 @@ export async function recordCreditChange(tx: Tx, change: CreditChange) {
             paymentMethod: change.paymentMethod ?? null,
             entryDate: change.entryDate ?? new Date(),
             note: change.note?.trim() || null,
+            receivedBy: change.receivedBy?.trim() || null,
             feePaymentId: change.feePaymentId ?? null,
             paymentInstallmentId: change.paymentInstallmentId ?? null,
             createdByUserId: change.actor?.userId ?? null,
@@ -54,12 +56,13 @@ export async function recordCreditChange(tx: Tx, change: CreditChange) {
     });
 }
 
-const RECEIVED_METHODS: PaymentMethod[] = ['CASH', 'ONLINE', 'CREDIT_CARD', 'SCHOOL', 'OTHER'];
+// The four ways the office records money received as credit (4 Dec 2026). Older entries may still show Online or At school.
+const RECEIVED_METHODS: PaymentMethod[] = ['CASH', 'CREDIT_CARD', 'BANK_TRANSFER', 'OTHER'];
 
 /** "Add credit": money received as credit, with the same details as a fee payment (amount, payment type, date, note). */
 export async function addStudentCredit(
     studentId: number,
-    input: { amount: number; paymentMethod: string; entryDate: string; note: string },
+    input: { amount: number; paymentMethod: string; entryDate: string; note: string; receivedBy?: string | null },
     actor: CreditActor
 ) {
     const method = String(input.paymentMethod).toUpperCase() as PaymentMethod;
@@ -69,7 +72,7 @@ export async function addStudentCredit(
     if (Number.isNaN(date.getTime())) throw customError('Please enter the date the money was received.', 'fail', 400, true);
     if (!input.note?.trim()) throw customError('Please add a note saying what this credit is for.', 'fail', 400, true);
     return db.$transaction((tx) =>
-        recordCreditChange(tx, { studentId, amount: Math.round(input.amount), kind: 'ADDED', paymentMethod: method, entryDate: date, note: input.note, actor })
+        recordCreditChange(tx, { studentId, amount: Math.round(input.amount), kind: 'ADDED', paymentMethod: method, entryDate: date, note: input.note, receivedBy: input.receivedBy, actor })
     );
 }
 

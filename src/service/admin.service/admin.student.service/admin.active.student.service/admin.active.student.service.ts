@@ -1,3 +1,4 @@
+import { termAttendanceDateFilter } from '../../../attendance.term.service/attendance.term.window';
 import { assertNoDirectDebitInFlight } from '../../../directDebit.service/directDebit.service';
 import { recordCreditChange, CreditActor } from '../../../credit.ledger.service/credit.ledger.service';
 import { withSettlement } from '../../../finance.settlement.service/invoice.settlement.service';
@@ -2039,7 +2040,7 @@ export async function findFeePaymentById(id: string, skipAutoApply?: boolean) {
 //     });
 // }
 
-const METHOD_WORDS: Record<string, string> = { CASH: 'cash', ONLINE: 'online', CREDIT_CARD: 'card', SCHOOL: 'at school', OTHER: 'other' };
+const METHOD_WORDS: Record<string, string> = { CASH: 'cash', ONLINE: 'online', CREDIT_CARD: 'card', SCHOOL: 'at school', OTHER: 'other', BANK_TRANSFER: 'bank transfer' };
 
 /** B4: the credit-history description for an overpayment, readable on its own months later. */
 function overpaymentNote(o: { invoice: string; paid: number; owing: number; extra: number; method: string; receivedBy?: string; remarks?: string; editedFrom?: number }) {
@@ -3629,21 +3630,15 @@ export async function findStudentAttendanceById1(studentId: string) {
     return attendance;
 }
 export async function findStudentAttendanceById(studentId: string, termId: string) {
-    const selectedTerm = await db.term.findUnique({
-        where: {
-            id: +termId
-        }
-    });
+    // From the term's start until the next term starts (an old term used to run on to today). See attendance.term.window.ts.
+    const termDates = await termAttendanceDateFilter(+termId);
 
     const attendance = await db.schoolCheckInAttendance.findMany({
         where: {
             student: {
                 id: +studentId
             },
-            //
-            date: {
-                gte: selectedTerm?.startDate
-            }
+            date: termDates
         },
 
         include: {
